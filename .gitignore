@@ -12,3 +12,15 @@ uploads
 *.v5-backup
 *.dgt-backup
 src/generated/prisma/
+
+# Backups temporarios do NewFlow
+*.backup-*
+*.bak
+*.bak-*
+/-DestinationPath
+
+# Backups temporarios do NewFlow
+*.backup-*
+*.bak
+*.bak-*
+/-DestinationPath

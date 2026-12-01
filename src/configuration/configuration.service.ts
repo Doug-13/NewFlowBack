@@ -87,9 +87,27 @@ export class ConfigurationService {
     // Scripts são apenas armazenados. Nenhum código fornecido pelo usuário é executado neste serviço.
     return { name, code, content, is_active: body?.isActive !== false }
   }
+  private async validateProcessMetadata(user: any, environmentId: string, kind: string, data: any) {
+    if (kind !== 'process-settings') return
+    const links = await this.prisma.configuration_environment_processes.findMany({ where: { environment_id: environmentId, account_id: this.account(user) } })
+    if (!links.some(link => `PROC_${link.process_id.replace(/-/g, '').toUpperCase()}` === data.code)) throw new BadRequestException('Processo não vinculado ao ambiente.')
+    const c = data.content
+    if (!Array.isArray(c.metadataDefinitionIds)) throw new BadRequestException('Selecione os metadados do processo.')
+    const ids: string[] = c.metadataDefinitionIds
+    if (ids.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) || new Set(ids).size !== ids.length) throw new BadRequestException('IDs de metadados inválidos ou duplicados.')
+    const definitions = await this.prisma.metadata_definitions.findMany({ where: { id: { in: ids }, is_active: true, OR: [{ account_id: this.account(user) }, { account_id: null }] } })
+    if (definitions.length !== ids.length) throw new BadRequestException('Metadado indisponível nesta conta.')
+    const used = [
+      ...(c.activityMappings ?? []).flatMap((m: any) => (m.fields ?? []).map((f: any) => f.metadataDefinitionId)),
+      ...(c.codingRule?.parts ?? []).filter((p: any) => p.type === 'metadata').map((p: any) => p.metadataDefinitionId),
+      ...(c.documentBehavior?.type === 'ld' ? (c.documentBehavior.ld?.columns ?? []).map((x: any) => x.metadataDefinitionId) : []),
+    ]
+    if (used.some(id => id && !ids.includes(id))) throw new BadRequestException('Metadado não selecionado no processo.')
+  }
   async createResource(user: any, id: string, kind: string, body: any) {
     this.admin(user); await this.env(user, id)
     const data = this.validateResource(kind, body)
+    await this.validateProcessMetadata(user, id, kind, data)
     const exists = await this.prisma.configuration_resources.findFirst({ where: { environment_id: id, kind, code: data.code } })
     if (exists) throw new ConflictException('Identificador já utilizado neste ambiente.')
     return this.dtoResource(await this.prisma.configuration_resources.create({ data: { ...data, kind, environment_id: id, account_id: this.account(user) } }))
@@ -99,6 +117,7 @@ export class ConfigurationService {
     const before = await this.prisma.configuration_resources.findFirst({ where: { id: resourceId, environment_id: id, kind } })
     if (!before) throw new NotFoundException('Configuração não encontrada.')
     const data = this.validateResource(kind, body)
+    await this.validateProcessMetadata(user, id, kind, data)
     return this.dtoResource(await this.prisma.configuration_resources.update({ where: { id: resourceId }, data: { ...data, updated_at: new Date() } }))
   }
 }
