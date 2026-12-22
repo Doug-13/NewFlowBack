@@ -10,10 +10,9 @@ export class DashboardController {
 
   @Get('summary')
   summary(
-    @Query('accountId') accountId: string,
     @Query('processId') processId: string,
     @CurrentUser() user: any,
   ) {
-    return this.service.summary(accountId || user.accountId, processId)
+    return this.service.summary(user, processId)
   }
 }

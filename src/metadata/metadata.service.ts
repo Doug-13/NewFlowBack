@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { toJsonValue } from '../prisma/json-value'
+import { actionableElementIds, CLOSED_DOCUMENT_STATUSES } from '../workflow-runtime/assignment-access'
+import { findBlockedFields } from './metadata-write-policy'
 
 @Injectable()
 export class MetadataService {
@@ -68,7 +71,17 @@ export class MetadataService {
     return this.definitionDto(item)
   }
 
-  async updateDefinition(id: string, body: any) {
+  /** Definicoes globais (sem conta) sao compartilhadas entre empresas: nenhuma delas pode altera-las. */
+  private async assertOwnedDefinition(id: string, accountId: string) {
+    const owned = await this.prisma.metadata_definitions.findFirst({
+      where: { id, account_id: accountId },
+      select: { id: true },
+    })
+    if (!owned) throw new NotFoundException('Metadado não encontrado.')
+  }
+
+  async updateDefinition(id: string, body: any, accountId: string) {
+    await this.assertOwnedDefinition(id, accountId)
     const data: any = {
       name: body.name,
       label: body.label,
@@ -98,7 +111,15 @@ export class MetadataService {
     return this.definitionDto(item)
   }
 
-  async deleteDefinition(id: string) {
+  async deleteDefinition(id: string, accountId: string) {
+    await this.assertOwnedDefinition(id, accountId)
+    const [values, activities] = await Promise.all([
+      this.prisma.metadata_values.count({ where: { metadata_definition_id: id } }),
+      this.prisma.workflow_activity_metadata.count({ where: { metadata_definition_id: id } }),
+    ])
+    if (values || activities) {
+      throw new ConflictException('Metadado em uso por documentos ou etapas. Inative-o em vez de excluir.')
+    }
     await this.prisma.metadata_definitions.delete({
       where: { id },
     })
@@ -148,7 +169,8 @@ export class MetadataService {
     })
   }
 
-  async saveValues(documentInstanceId: string, values: any[]) {
+  async saveValues(documentInstanceId: string, values: any[], user: any) {
+    if (!Array.isArray(values)) throw new BadRequestException('Lista de valores inválida.')
     const document = await this.prisma.document_instances.findUnique({
       where: { id: documentInstanceId },
     })
@@ -157,8 +179,14 @@ export class MetadataService {
       throw new NotFoundException('Instância do documento não encontrada.')
     }
 
-    for (const item of values) {
-      if (!item?.metadataDefinitionId) continue
+    if (CLOSED_DOCUMENT_STATUSES.includes(document.status)) {
+      throw new ConflictException('Esta revisão está encerrada. Crie uma nova revisão para alterar os campos.')
+    }
+
+    const submitted = values.filter((item) => item?.metadataDefinitionId)
+    await this.assertWritableFields(document, submitted, user)
+
+    for (const item of submitted) {
 
       await this.prisma.metadata_values.upsert({
         where: {
@@ -168,7 +196,7 @@ export class MetadataService {
           },
         },
         update: {
-          value: item.value,
+          value: toJsonValue(item.value),
           updated_at: new Date(),
         },
         create: {
@@ -176,12 +204,37 @@ export class MetadataService {
           metadata_definition_id: item.metadataDefinitionId,
           account_id: document.account_id,
           process_id: document.process_id,
-          value: item.value,
+          value: toJsonValue(item.value),
         },
       })
     }
 
     return this.getValues(documentInstanceId)
+  }
+
+  /**
+   * Somente leitura vale para todos. O responsavel da etapa que nao e o autor
+   * altera apenas os campos da propria etapa. Valores repetidos sem mudanca sao aceitos.
+   */
+  private async assertWritableFields(document: any, submitted: any[], user: any) {
+    if (!submitted.length || String(user?.role ?? '').toLowerCase() === 'admin') return
+    const elementIds = await actionableElementIds(this.prisma, user, document)
+    const stepIds = elementIds.length ? elementIds : [document.current_element_id ?? '']
+    const [fields, stored] = await Promise.all([
+      this.prisma.workflow_activity_metadata.findMany({
+        where: { workflow_id: document.workflow_id, element_id: { in: stepIds } },
+        select: { metadata_definition_id: true, is_read_only: true },
+      }),
+      this.prisma.metadata_values.findMany({
+        where: { document_instance_id: document.id },
+        select: { metadata_definition_id: true, value: true },
+      }),
+    ])
+    const blocked = findBlockedFields({
+      submitted, stepFields: fields, storedValues: stored,
+      isAuthor: document.created_by_id === user.id,
+    })
+    if (blocked.length) throw new ForbiddenException('Há campos que não podem ser alterados nesta etapa.')
   }
 
   async getFormFields(documentIdOrInstanceId: string) {

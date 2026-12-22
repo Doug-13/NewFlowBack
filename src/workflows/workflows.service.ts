@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
 import { randomUUID } from 'crypto'
 import { PrismaService } from '../prisma/prisma.service'
+import { changesGraph, preserveVersionInUse, SUPERSEDED } from './workflow-versioning'
 
 @Injectable()
 export class WorkflowsService {
@@ -97,6 +98,7 @@ export class WorkflowsService {
     const items = await this.prisma.workflows.findMany({
       where: {
         account_id: accountId,
+        status: { not: SUPERSEDED },
         ...(allowedProcessIds ? { process_id: { in: processId ? allowedProcessIds.filter(id => id === processId) : allowedProcessIds } } : processId ? { process_id: processId } : {}),
       },
       include: this.includeGraph(),
@@ -115,7 +117,15 @@ export class WorkflowsService {
     return this.toDto(item)
   }
 
+  private async assertOwnProcess(accountId: string, processId: unknown) {
+    if (!processId) return
+    const owned = await this.prisma.processes.count({ where: { id: String(processId), account_id: accountId } })
+    if (!owned) throw new BadRequestException('Processo não encontrado nesta conta.')
+  }
+
   async create(accountId: string, body: any) {
+    await this.assertOwnProcess(accountId, body.processId)
+    if (body.status === SUPERSEDED) throw new BadRequestException('Status de workflow inválido.')
     const item = await this.prisma.$transaction(async (tx) => {
       const workflow = await tx.workflows.create({
         data: {
@@ -141,7 +151,7 @@ export class WorkflowsService {
             ? body.snapshots
             : [],
           scope_level: body.scopeLevel ?? (body.processId ? 'process' : 'account'),
-          tenant_id: body.tenantId || accountId,
+          tenant_id: accountId,
           account_name: body.accountName || null,
           published_at: body.publishedAt
             ? new Date(body.publishedAt)
@@ -164,6 +174,9 @@ export class WorkflowsService {
     const current = await this.prisma.workflows.findUniqueOrThrow({
       where: { id },
     })
+    if (current.status === SUPERSEDED) throw new ConflictException('Uma versão substituída do workflow não pode ser alterada.')
+    if (body.status === SUPERSEDED) throw new BadRequestException('Status de workflow inválido.')
+    await this.assertOwnProcess(current.account_id, body.processId)
 
     const data: any = {
       process_id: body.processId,
@@ -182,7 +195,6 @@ export class WorkflowsService {
       element_configs: body.elementConfigs,
       snapshots: body.snapshots,
       scope_level: body.scopeLevel,
-      tenant_id: body.tenantId,
       account_name: body.accountName,
       published_at:
         body.publishedAt === null
@@ -198,18 +210,13 @@ export class WorkflowsService {
     })
 
     const item = await this.prisma.$transaction(async (tx) => {
+      if (changesGraph(body)) await preserveVersionInUse(tx, id)
       await tx.workflows.update({
         where: { id },
         data,
       })
 
-      if (
-        Array.isArray(body.elements) ||
-        Array.isArray(body.transitions) ||
-        Array.isArray(body.activityConfigs) ||
-        Array.isArray(body.activityActions) ||
-        Array.isArray(body.activityMetadata)
-      ) {
+      if (changesGraph(body)) {
         await this.replaceGraph(tx, id, current.account_id, body)
       }
 
@@ -217,12 +224,15 @@ export class WorkflowsService {
         where: { id },
         include: this.includeGraph(),
       })
-    })
+    }, { timeout: 30_000 })
 
     return this.toDto(item)
   }
 
   async remove(id: string) {
+    const documents = await this.prisma.document_instances.count({ where: { workflow_id: id } })
+    if (documents) throw new ConflictException('Workflow com documentos não pode ser excluído.')
+
     await this.prisma.$transaction(async (tx) => {
       await tx.workflow_activity_actions.deleteMany({
         where: { workflow_id: id },

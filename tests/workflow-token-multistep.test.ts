@@ -45,6 +45,7 @@ test('2H: token avanca em ramo multipasso e AND une somente depois de ambos os r
       findFirst: async ({ where }: any) => elements.find(e => e.element_id === where.element_id),
     },
     workflow_activity_actions: { findMany: async () => [{ action_key: 'complete', outcome: null, is_active: true }] },
+    workflow_activity_metadata: { findMany: async () => [] },
     workflow_transitions: { findMany: async ({ where }: any) => where.source_element_id ? flows.filter(t => t.source_element_id === where.source_element_id) : flows },
     document_action_history: { create: async ({ data }: any) => history.push(data) },
     document_instances: {

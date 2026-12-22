@@ -1,73 +1,71 @@
-# NewFlowDev Back — Neon/PostgreSQL
+# NewFlow API
 
-Backend reconstruído em NestJS + Prisma + PostgreSQL/Neon.
+API do NewFlow em NestJS, Prisma e PostgreSQL (Neon). A interface fica no repositório `NewFlowDev`.
 
-## 1. Preparar ambiente
+## Desenvolvimento
 
-Copie `.env.example` para `.env` e informe a connection string completa do Neon:
+Requer Node 22 ou mais recente e um PostgreSQL.
 
-```env
-DATABASE_URL="postgresql://neondb_owner:SUA_SENHA@SEU_HOST-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require"
-JWT_SECRET="uma-chave-forte"
-PORT=3000
-CORS_ORIGIN="http://localhost:5173"
-```
+1. Copie `.env.example` para `.env` e preencha as variáveis obrigatórias.
+   O `JWT_SECRET` precisa ser aleatório: `openssl rand -hex 32`.
+2. Instale, crie as tabelas e o primeiro administrador:
 
-## 2. Instalar
-
-```powershell
-npm install
-npx prisma generate
-npx prisma db push
-npm run seed
+```bash
+npm ci
+npm run prisma:deploy
+npm run seed        # exige SEED_ADMIN_PASSWORD; o e-mail padrão é admin@newflow.local
 npm run start:dev
 ```
 
-## 3. Primeiro login
+A API responde em `http://localhost:3000/api`, e `GET /api/health` informa se ela e o banco estão no ar.
 
-Por padrão o seed cria:
+## Testes
 
-- E-mail: `admin@newflow.local`
-- Senha: `Admin@123`
-
-Troque depois do primeiro acesso.
-
-Você também pode definir antes do seed:
-
-```env
-SEED_ADMIN_EMAIL="seu@email.com"
-SEED_ADMIN_PASSWORD="SuaSenhaForte"
+```bash
+npm run typecheck
+npm test                                   # regras, sem banco
+TEST_DATABASE_URL=postgresql://... npm run test:api
 ```
 
-## 4. Prefixo da API
+O `test:api` grava dados. Use sempre um banco descartável, já migrado com `prisma:deploy`.
 
-A API usa:
+## Publicação
 
-`http://localhost:3000/api`
+1. Faça um backup do banco.
+2. Confira a situação das migrations com `npx prisma migrate status`.
+   Se o banco foi criado com `prisma db push`, as tabelas existem mas as migrations não estão registradas.
+   Marque como aplicadas **somente** as que já estão de fato no banco, uma a uma:
+   `npx prisma migrate resolve --applied 0_existing_database_baseline`.
+3. Aplique as pendentes com `npm run prisma:deploy`. Não use `prisma db push` em produção.
+4. Publique a imagem:
 
-Rotas já implementadas:
+```bash
+docker build -t newflow-api .
+docker run --env-file .env -p 3000:3000 -v newflow-uploads:/data/uploads newflow-api
+```
 
-- `POST /api/auth/login`
-- `GET /api/auth/me`
-- `POST /api/auth/logout`
-- CRUD de `/api/users`
-- CRUD de `/api/organization/units`
-- CRUD de `/api/organization/areas`
-- CRUD de `/api/organization/disciplines`
-- CRUD de `/api/organization/roles`
-- CRUD de `/api/organization/groups`
-- CRUD de `/api/processes`
-- CRUD e execução de `/api/document-instances`
-- arquivos, auditoria, histórico e referências
-- `GET /api/dashboard/summary`
+Sem Docker: `npm ci && npm run build && NODE_ENV=production npm run start:prod`.
 
-## 5. Arquivos
+O `--env-file` do Docker não remove aspas: escreva os valores sem elas nesse arquivo.
 
-Nesta primeira base os arquivos físicos são armazenados em `/uploads` e somente os metadados ficam no PostgreSQL.
-Em produção recomenda-se trocar o adaptador por Cloudflare R2/S3/Blob Storage.
+### Configuração
 
-## 6. Próximos módulos
+Todas as variáveis estão em `.env.example`. As que costumam faltar em produção:
 
-O front atual ainda possui contratos adicionais (metadados, tipos documentais, configurações de ambiente,
-templates de notificação, plataforma, tarefas, L&D e definições BPMN). Esses módulos devem ser migrados
-na continuação para completar 100% do contrato.
+- `CORS_ORIGIN`: endereço público da interface.
+- `TRUST_PROXY_HOPS`: número de proxies na frente da API. Sem isso, o limite de tentativas de login
+  enxerga todos os usuários com o mesmo IP.
+- `STORAGE_DRIVER=s3` e as variáveis `S3_*`: necessárias quando o disco do servidor é temporário ou há
+  mais de uma instância. Com `local`, o `UPLOAD_DIR` precisa estar em um volume permanente.
+- `NEWFLOW_AUTOMATION_WORKER_ENABLED=true`: sem isso, timers e automações dos fluxos não rodam.
+
+### Backup
+
+O banco e os arquivos precisam ser copiados juntos, porque o banco guarda apenas a referência de cada arquivo.
+
+```bash
+pg_dump --format=custom --file=newflow.dump "$DATABASE_URL"
+pg_restore --no-owner --dbname="$BANCO_DE_TESTE" newflow.dump
+```
+
+Copie também o bucket ou o `UPLOAD_DIR`, e teste a restauração em um banco separado antes de precisar dela.

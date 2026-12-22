@@ -4,7 +4,8 @@ import { PrismaService } from '../prisma/prisma.service'
 import { ParentResumeService } from '../workflow-coordination/parent-resume.service'
 import { ResourceAccessService } from '../security/resource-access.service'
 import { enforceWorkflowAssignee } from './assignment-access'
-import { authorizeWorkflowAction, chooseWorkflowTransition } from './transition-policy'
+import { authorizeWorkflowAction, chooseStepTransition } from './transition-policy'
+import { assertRequiredMetadata, requiresCompletedStep } from './required-metadata'
 import { planGateway } from './gateway-policy'
 import { decideParallelJoin } from './token-coordination-policy'
 import { validateLinearTokenBranches } from './branch-path-policy'
@@ -127,7 +128,10 @@ export class WorkflowTokenRuntimeService {
       this.prisma.workflow_transitions.findMany({where: {workflow_id: document.workflow_id, source_element_id: token.element_id}}),
     ])
     const policy = authorizeWorkflowAction(configuredActions, body)
-    const selected = chooseWorkflowTransition(transitions, policy.outcome, policy.targetId)
+    const selected = chooseStepTransition(transitions, policy, false)
+    if (requiresCompletedStep(policy.actionKey, policy.outcome)) {
+      await assertRequiredMetadata(this.prisma, document, token.element_id)
+    }
     // The branch must remain a valid linear chain. Avoid allowing a mutated
     // workflow definition to route a token into another branch or a gateway.
     const [allElements, allTransitions, cohortBefore] = await Promise.all([
