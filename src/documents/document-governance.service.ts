@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { SUPERSEDED } from '../workflows/workflow-versioning'
 
 /** Regras documentais inspiradas no portal DGT, persistidas nas tabelas existentes. */
 @Injectable()
@@ -83,9 +84,15 @@ export class DocumentGovernanceService {
         where: { document_id: base.id, revision },
       })
       if (exists) throw new ConflictException('Este número de revisão já existe.')
+      // A nova revisão nasce na versão vigente do workflow, não na que a revisão anterior percorreu.
+      const current = await tx.workflows.findFirst({
+        where: { account_id: source.account_id, process_id: source.process_id, status: { not: SUPERSEDED } },
+        select: { id: true, name: true },
+      })
+      const workflowId = current?.id ?? source.workflow_id
       const firstElement = await tx.workflow_elements.findFirst({
         where: {
-          workflow_id: source.workflow_id,
+          workflow_id: workflowId,
           OR: [{ is_start: true }, { element_kind: 'startEvent' }],
         },
         orderBy: { order_index: 'asc' },
@@ -100,8 +107,8 @@ export class DocumentGovernanceService {
           code: source.code,
           revision,
           status: 'draft',
-          workflow_id: source.workflow_id,
-          workflow_name: source.workflow_name,
+          workflow_id: workflowId,
+          workflow_name: current?.name ?? source.workflow_name,
           current_element_id: firstElement?.element_id ?? null,
           current_step_name: firstElement?.name ?? null,
           current_step_order_index: firstElement?.order_index ?? null,
@@ -125,7 +132,7 @@ export class DocumentGovernanceService {
       // A revisão em preparação passa a ser a atual para evitar alterações no histórico.
       await tx.documents.update({
         where: { id: base.id },
-        data: { current_instance_id: next.id, updated_at: new Date() },
+        data: { current_instance_id: next.id, workflow_id: workflowId, updated_at: new Date() },
       })
       await tx.audit_logs.create({
         data: {

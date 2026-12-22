@@ -39,13 +39,14 @@ export class MetadataController {
   updateDefinition(
     @Param('id') id: string,
     @Body() body: any,
+    @CurrentUser() user: any,
   ) {
-    return this.service.updateDefinition(id, body)
+    return this.service.updateDefinition(id, body, user.accountId)
   }
 
   @Delete('definitions/:id')
-  deleteDefinition(@Param('id') id: string) {
-    return this.service.deleteDefinition(id)
+  deleteDefinition(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.service.deleteDefinition(id, user.accountId)
   }
 
   @Get('values/:documentInstanceId')
@@ -57,8 +58,9 @@ export class MetadataController {
   saveValues(
     @Param('documentInstanceId') documentInstanceId: string,
     @Body() body: any,
+    @CurrentUser() user: any,
   ) {
-    return this.service.saveValues(documentInstanceId, body?.values ?? [])
+    return this.service.saveValues(documentInstanceId, body?.values ?? [], user)
   }
 
   @Get('form-fields/:documentId')

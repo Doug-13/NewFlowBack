@@ -1,10 +1,12 @@
 import { ResourceAccessGuard } from '../security/resource-access.guard'
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -14,22 +16,31 @@ import {
   UseInterceptors,
 } from '@nestjs/common'
 import { FileInterceptor } from '@nestjs/platform-express'
-import { diskStorage } from 'multer'
-import { extname, join } from 'path'
-import { existsSync, mkdirSync, unlinkSync } from 'fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import type { Response } from 'express'
 import { CurrentUser } from '../auth/current-user.decorator'
 import { JwtAuthGuard } from '../auth/jwt-auth.guard'
+import { allowedExtensions, fileExtension, maxUploadBytes } from '../storage/file-policy'
+import { DocumentFilesService } from './document-files.service'
 import { DocumentsService } from './documents.service'
 import { DocumentGovernanceService } from './document-governance.service'
 
-const uploadDir = join(process.cwd(), 'uploads')
-if (!existsSync(uploadDir)) mkdirSync(uploadDir, { recursive: true })
+const uploadOptions = {
+  dest: join(tmpdir(), 'newflow-uploads'),
+  limits: { fileSize: maxUploadBytes(), files: 1 },
+  fileFilter: (_req: unknown, file: Express.Multer.File, callback: (error: Error | null, accept: boolean) => void) => {
+    const extension = fileExtension(file.originalname)
+    if (allowedExtensions().has(extension)) callback(null, true)
+    else callback(new BadRequestException(`Tipo de arquivo não permitido: ${extension ? `.${extension}` : 'sem extensão'}.`), false)
+  },
+}
 
 @UseGuards(JwtAuthGuard, ResourceAccessGuard)
 @Controller('document-instances')
 export class DocumentsController {
-  constructor(private readonly service: DocumentsService, private readonly governance: DocumentGovernanceService) {}
+  constructor(private readonly service: DocumentsService, private readonly governance: DocumentGovernanceService, private readonly attachments: DocumentFilesService) {}
 
   @Get('my')
   my(@Query() query: any, @CurrentUser() user: any) {
@@ -42,8 +53,8 @@ export class DocumentsController {
   }
 
   @Get(':id/references')
-  references(@Param('id') id: string) {
-    return this.service.references(id)
+  references(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.service.references(id, user)
   }
 
   @Get(':id/audit-logs')
@@ -58,56 +69,42 @@ export class DocumentsController {
 
   @Get(':id/files')
   files(@Param('id') id: string) {
-    return this.service.files(id)
+    return this.attachments.list(id)
   }
 
   @Get(':id/files/:fileId/download')
   async download(
     @Param('id') id: string,
-    @Param('fileId') fileId: string,
+    @Param('fileId', ParseUUIDPipe) fileId: string,
     @Res() res: Response,
   ) {
-    const files = await this.service.files(id)
-    const file = files.find((item) => item.id === fileId)
-
-    if (!file) {
-      return res.status(404).json({ message: 'Arquivo não encontrado.' })
-    }
-
-    return res.download(join(process.cwd(), file.storageKey), file.originalName)
+    const { file, stream } = await this.attachments.open(id, fileId)
+    res.attachment(file.original_name)
+    res.type(file.mime_type || 'application/octet-stream')
+    // Se o navegador desistir no meio, o pipeline fecha a leitura do armazenamento.
+    await pipeline(stream, res).catch((error) => {
+      if (error?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
+    })
   }
 
   @Post(':id/files')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: uploadDir,
-        filename: (_req, file, callback) => {
-          const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`
-          callback(null, `${unique}${extname(file.originalname)}`)
-        },
-      }),
-    }),
-  )
+  @UseInterceptors(FileInterceptor('file', uploadOptions))
   upload(
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File,
     @Body() body: any,
     @CurrentUser() user: any,
   ) {
-    return this.service.createFile(id, file, body, user)
+    return this.attachments.create(id, file, body, user)
   }
 
   @Delete(':id/files/:fileId')
-  async deleteFile(
+  deleteFile(
     @Param('id') id: string,
-    @Param('fileId') fileId: string,
+    @Param('fileId', ParseUUIDPipe) fileId: string,
     @CurrentUser() user: any,
   ) {
-    const result = await this.service.deleteFile(id, fileId, user)
-    const absolute = join(process.cwd(), result.storageKey)
-    if (existsSync(absolute)) unlinkSync(absolute)
-    return { success: true }
+    return this.attachments.remove(id, fileId, user)
   }
 
   @Post(':id/actions')
@@ -140,8 +137,8 @@ export class DocumentsController {
   }
 
   @Get(':id')
-  get(@Param('id') id: string) {
-    return this.service.get(id)
+  get(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.service.get(id, user)
   }
 
   @Get()

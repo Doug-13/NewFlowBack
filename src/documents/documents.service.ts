@@ -1,20 +1,22 @@
 import { DocumentNumberingService } from '../document-numbering/document-numbering.service'
 import { planGateway, requireSingleTokenGateway } from '../workflow-runtime/gateway-policy'
 import { timerSeconds } from '../workflow-automation/workflow-schedule-policy'
-import { authorizeWorkflowAction, chooseWorkflowTransition } from '../workflow-runtime/transition-policy'
+import { authorizeWorkflowAction, chooseStepTransition, routeByGatewayAction } from '../workflow-runtime/transition-policy'
 import { ResourceAccessService } from '../security/resource-access.service'
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { ParentResumeService } from '../workflow-coordination/parent-resume.service'
 import { PrismaService } from '../prisma/prisma.service'
-import { randomUUID } from 'crypto'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { toJsonValue } from '../prisma/json-value'
+import { DocumentFilesService } from './document-files.service'
+import { actionableElementIds, currentResponsibleNames } from '../workflow-runtime/assignment-access'
+import { assertRequiredMetadata, requiresCompletedStep } from '../workflow-runtime/required-metadata'
+import { SUPERSEDED } from '../workflows/workflow-versioning'
 
 type DocumentStatus = string
 
 @Injectable()
 export class DocumentsService {
-  constructor(private readonly prisma: PrismaService, private readonly access: ResourceAccessService, private readonly numbering: DocumentNumberingService, private readonly parentResume: ParentResumeService) {}
+  constructor(private readonly prisma: PrismaService, private readonly access: ResourceAccessService, private readonly numbering: DocumentNumberingService, private readonly parentResume: ParentResumeService, private readonly attachments: DocumentFilesService) {}
 
   private toDto(item: any) {
     if (!item) return item
@@ -82,23 +84,36 @@ export class DocumentsService {
     return items.map((item) => this.toDto(item))
   }
 
-  async get(id: string) {
-    const item = await this.prisma.document_instances.findUnique({
-      where: { id },
+  async get(id: string, currentUser: any) {
+    const item = await this.prisma.document_instances.findFirst({
+      where: { id, account_id: currentUser.accountId },
     })
 
     if (!item) throw new NotFoundException('Documento não encontrado.')
 
-    const [auditLogs, actions] = await Promise.all([
+    const [auditLogs, actions, files, base, revisions, actionable, responsibleNames] = await Promise.all([
       this.auditLogs(id),
       this.actionHistory(id),
+      this.attachments.list(id),
+      this.prisma.documents.findUnique({ where: { id: item.document_id }, select: { current_instance_id: true } }),
+      this.prisma.document_instances.findMany({ where: { document_id: item.document_id }, orderBy: { created_at: 'desc' } }),
+      actionableElementIds(this.prisma, currentUser, item),
+      currentResponsibleNames(this.prisma, item),
     ])
 
     return {
       ...this.toDto(item),
+      currentInstanceId: base?.current_instance_id ?? null,
+      isCurrentRevision: base?.current_instance_id === item.id,
+      revisionHistory: revisions.map((revision) => ({
+        ...this.toDto(revision),
+        isCurrentRevision: base?.current_instance_id === revision.id,
+      })),
+      canExecute: String(currentUser.role ?? '').toLowerCase() === 'admin' || actionable.length > 0,
+      responsibleNames,
       auditLogs,
       actions,
-      files: this.localFiles(id),
+      files,
     }
   }
 
@@ -121,6 +136,12 @@ export class DocumentsService {
 
     const workflowId = String(data.workflowId || '')
     if (!workflowId) throw new NotFoundException('Workflow não informado.')
+
+    const workflow = await this.prisma.workflows.findFirst({
+      where: { id: workflowId, account_id: accountId }, select: { status: true },
+    })
+    if (!workflow) throw new NotFoundException('Workflow não encontrado.')
+    if (workflow.status === SUPERSEDED) throw new ConflictException('Esta versão do workflow foi substituída. Atualize a página.')
 
     const firstElement = await this.prisma.workflow_elements.findFirst({
       where: {
@@ -185,13 +206,13 @@ export class DocumentsService {
                 metadata_definition_id: metadataDefinitionId,
               },
             },
-            update: { value: value as any, updated_at: new Date() },
+            update: { value: toJsonValue(value), updated_at: new Date() },
             create: {
               document_instance_id: instance.id,
               metadata_definition_id: metadataDefinitionId,
               account_id: accountId,
               process_id: processId,
-              value: value as any,
+              value: toJsonValue(value),
             },
           })
         }
@@ -205,7 +226,7 @@ export class DocumentsService {
       title: result.title,
     })
 
-    return this.get(result.id)
+    return this.get(result.id, currentUser)
   }
 
   async update(id: string, data: any, currentUser: any) {
@@ -216,6 +237,9 @@ export class DocumentsService {
     if (['published', 'archived', 'cancelled'].includes(current.status)) {
       throw new ConflictException('Esta revisão está bloqueada para edição. Crie uma nova revisão.')
     }
+    const moves = (data.processId && data.processId !== current.process_id)
+      || (data.workflowId && data.workflowId !== current.workflow_id)
+    if (moves) await this.assertCanMove(current, data, currentUser)
     const payload: any = {
       title: data.title,
       process_id: data.processId,
@@ -261,13 +285,13 @@ export class DocumentsService {
                 metadata_definition_id: metadataDefinitionId,
               },
             },
-            update: { value: value as any, updated_at: new Date() },
+            update: { value: toJsonValue(value), updated_at: new Date() },
             create: {
               document_instance_id: id,
               metadata_definition_id: metadataDefinitionId,
               account_id: current.account_id,
               process_id: current.process_id,
-              value: value as any,
+              value: toJsonValue(value),
             },
           })
         }
@@ -277,7 +301,19 @@ export class DocumentsService {
     })
 
     await this.audit(id, currentUser, 'document.updated', payload)
-    return this.get(updated.id)
+    return this.get(updated.id, currentUser)
+  }
+
+  /** Processo e workflow so mudam no rascunho, e para um destino em que o usuario pode criar. */
+  private async assertCanMove(current: any, data: any, currentUser: any) {
+    if (current.status !== 'draft') throw new ConflictException('Processo e workflow só podem ser alterados no rascunho.')
+    const processId = data.processId ?? current.process_id
+    const workflowId = data.workflowId ?? current.workflow_id
+    await this.access.process(currentUser, processId, 'create')
+    const workflow = await this.access.workflow(currentUser, workflowId)
+    if (workflow.process_id !== processId || workflow.status === SUPERSEDED) {
+      throw new ConflictException('Workflow não pertence ao processo informado.')
+    }
   }
 
   async changeStatus(id: string, status: DocumentStatus, currentUser: any, body: any = {}) {
@@ -357,7 +393,15 @@ export class DocumentsService {
       }),
     ])
     const actionPolicy = authorizeWorkflowAction(configuredActions, body)
-    const transition = chooseWorkflowTransition(availableTransitions, actionPolicy.outcome, actionPolicy.targetId)
+    const exclusiveAhead = availableTransitions.length === 1
+      && Boolean(await this.prisma.workflow_elements.findFirst({
+        where: { workflow_id: document.workflow_id, element_id: availableTransitions[0].target_element_id, element_type: { endsWith: 'exclusiveGateway', mode: 'insensitive' } },
+        select: { id: true },
+      }))
+    const transition = chooseStepTransition(availableTransitions, actionPolicy, exclusiveAhead)
+    if (requiresCompletedStep(actionPolicy.actionKey, actionPolicy.outcome)) {
+      await assertRequiredMetadata(this.prisma, document, document.current_element_id)
+    }
 
     let target = transition
       ? await this.prisma.workflow_elements.findFirst({
@@ -374,7 +418,8 @@ export class DocumentsService {
     const gatewayFlows = await this.prisma.workflow_transitions.findMany({
       where: { workflow_id: document.workflow_id, source_element_id: target.element_id },
     })
-    const gateway = planGateway(target, gatewayFlows, actionPolicy.outcome)
+    const routed = routeByGatewayAction(target.config, gatewayFlows, actionPolicy)
+    const gateway = planGateway(target, routed ? [{ ...routed, is_default: true, outcome: null }] : gatewayFlows, actionPolicy.outcome)
     if (gateway) {
       if (gateway.kind !== 'exclusive') {
         // Fork via endpoint de tokens, sem escolher arbitrariamente um ramo.
@@ -421,10 +466,10 @@ export class DocumentsService {
 
     await this.audit(id, currentUser, 'document.action', body)
     if (isEnd) await this.parentResume.resumeAfterChildFinished(currentUser.accountId, id)
-    return this.get(id)
+    return this.get(id, currentUser)
   }
 
-  async references(id: string) {
+  async references(id: string, currentUser: any) {
     const refs = await this.prisma.document_relations.findMany({
       where: {
         OR: [
@@ -438,8 +483,12 @@ export class DocumentsService {
       },
       orderBy: { created_at: 'desc' },
     })
+    const readable = String(currentUser.role ?? '').toLowerCase() === 'admin' ? null : new Set(await this.access.availableProcessIds(currentUser))
 
-    return refs.map((ref: any) => {
+    return refs.filter((ref: any) => {
+      const linkedProcess = ref.parent_document_instance_id === id ? ref.child_process_id : ref.parent_process_id
+      return !readable || readable.has(linkedProcess)
+    }).map((ref: any) => {
       const parent =
         ref.document_instances_document_relations_parent_document_instance_idTodocument_instances
       const child =
@@ -490,57 +539,6 @@ export class DocumentsService {
     })
   }
 
-  files(id: string) {
-    return this.localFiles(id)
-  }
-
-  async createFile(id: string, file: Express.Multer.File, body: any, currentUser: any) {
-    const document = await this.prisma.document_instances.findFirst({ where: { id, account_id: currentUser.accountId } })
-    if (!document) throw new NotFoundException('Documento não encontrado.')
-    if (['published', 'archived', 'cancelled'].includes(document.status)) {
-      throw new ConflictException('Não é permitido alterar anexos de uma revisão encerrada.')
-    }
-    const files = this.readFileManifest()
-    const saved = {
-      id: randomUUID(),
-      documentInstanceId: id,
-      originalName: file.originalname,
-      storedName: file.filename,
-      mimeType: file.mimetype,
-      size: file.size,
-      attachmentType: body.attachmentType || null,
-      description: body.description || null,
-      storageProvider: 'local',
-      storageKey: file.path.replace(/\\/g, '/'),
-      createdAt: new Date().toISOString(),
-    }
-    files.push(saved)
-    this.writeFileManifest(files)
-
-    await this.audit(id, currentUser, 'file.uploaded', {
-      fileId: saved.id,
-      name: saved.originalName,
-    })
-
-    return saved
-  }
-
-  async deleteFile(id: string, fileId: string, currentUser: any) {
-    const files = this.readFileManifest()
-    const file = files.find(
-      (item: any) => item.id === fileId && item.documentInstanceId === id,
-    )
-    if (!file) throw new NotFoundException('Arquivo não encontrado.')
-
-    this.writeFileManifest(files.filter((item: any) => item.id !== fileId))
-    await this.audit(id, currentUser, 'file.deleted', {
-      fileId,
-      name: file.originalName,
-    })
-
-    return { success: true, storageKey: file.storageKey }
-  }
-
   async auditLogs(id: string) {
     const items = await this.prisma.audit_logs.findMany({
       where: { document_instance_id: id },
@@ -586,6 +584,8 @@ export class DocumentsService {
       where: { id },
     })
 
+    const stored = await this.attachments.storedObjects(id)
+
     await this.prisma.$transaction(async (tx) => {
       const base = await tx.documents.findUnique({
         where: { id: current.document_id },
@@ -610,6 +610,8 @@ export class DocumentsService {
       }
     })
 
+    for (const file of stored) await this.attachments.discard(file.storage_provider, file.storage_key)
+
     return { success: true }
   }
 
@@ -624,30 +626,5 @@ export class DocumentsService {
         metadata: details ?? {},
       },
     })
-  }
-
-  private manifestPath() {
-    return join(process.cwd(), 'uploads', '.files.json')
-  }
-
-  private readFileManifest(): any[] {
-    const path = this.manifestPath()
-    if (!existsSync(path)) return []
-    try {
-      const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      return Array.isArray(parsed) ? parsed : []
-    } catch {
-      return []
-    }
-  }
-
-  private writeFileManifest(files: any[]) {
-    writeFileSync(this.manifestPath(), JSON.stringify(files, null, 2), 'utf8')
-  }
-
-  private localFiles(documentInstanceId: string) {
-    return this.readFileManifest().filter(
-      (item: any) => item.documentInstanceId === documentInstanceId,
-    )
   }
 }

@@ -9,19 +9,34 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: newflow_ci
+          POSTGRES_PASSWORD: newflow_ci
+          POSTGRES_DB: newflow_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgresql://newflow_ci:newflow_ci@127.0.0.1:5432/newflow_ci
+      TEST_DATABASE_URL: postgresql://newflow_ci:newflow_ci@127.0.0.1:5432/newflow_ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
       - run: npm ci
       - run: npx prisma generate
-      - run: npm run build
+      - run: npm run typecheck
       - name: Testes unitarios sem banco
-        run: |
-          if [ -d tests ]; then
-            find tests -type f -name '*.test.ts' -print0 | xargs -0 -r node --import tsx --test
-          fi
+        run: npm test
+      - name: Migrations em banco vazio
+        run: npm run prisma:deploy
+      - name: Testes da API com PostgreSQL
+        run: npm run test:api

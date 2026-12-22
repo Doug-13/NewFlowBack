@@ -43,6 +43,12 @@ export class AuthController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Post('refresh')
+  refresh(@CurrentUser() user: any) {
+    return this.service.refresh(user.id, user.accountId, user.sessionId, user.sessionStartedAt)
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Post('logout')
   async logout(@CurrentUser() user: any) {
     await this.service.logout(user.id, user.accountId, user.sessionId)

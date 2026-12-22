@@ -24,3 +24,4 @@ src/generated/prisma/
 *.bak
 *.bak-*
 /-DestinationPath
+*.tsbuildinfo
