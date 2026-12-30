@@ -200,6 +200,44 @@ test('responsavel preenche somente os campos da sua etapa', async () => {
   assert.equal((await fill(author, id, fieldId, 2)).status, 409)
 })
 
+const names = (reply: Reply) => reply.body.map((v: any) => v.name).sort()
+
+test('valores: a API entrega so os campos da etapa atual; administrador ve todos', async () => {
+  const id = await newDocument()
+  const hidden = (await call(admin, 'POST', '/metadata/definitions', { name: 'margem', label: 'Margem interna' })).body.id
+  for (const [field, value] of [[fieldId, 10], [lockedFieldId, 'x'], [hidden, 'sigiloso']] as const) assert.equal((await fill(admin, id, field, value)).status, 201)
+  await act(author, id, 'submit')
+  for (const who of [lawyer, author]) assert.deepEqual(names(await call(who, 'GET', `/metadata/values/${id}`)), ['orcamento', 'valor'])
+  assert.deepEqual(names(await fill(lawyer, id, fieldId, 11)), ['orcamento', 'valor'])
+  assert.deepEqual(names(await call(admin, 'GET', `/metadata/values/${id}`)), ['margem', 'orcamento', 'valor'])
+  assert.equal((await fill(lawyer, id, hidden, 'y')).status, 403)
+})
+
+test('autor nao altera campos enquanto outra pessoa analisa, nem pela edicao do documento', async () => {
+  const id = await newDocument()
+  await act(author, id, 'submit')
+  assert.equal((await fill(lawyer, id, fieldId, 100)).status, 201)
+  const patch = (who: Person, values: Record<string, unknown>) => call(who, 'PATCH', `/document-instances/${id}`, { initialMetadataValues: values })
+  const stored = async () => (await call(admin, 'GET', `/metadata/values/${id}`)).body.find((v: any) => v.metadataDefinitionId === fieldId).value
+  assert.equal((await fill(author, id, fieldId, 999)).status, 403)
+  assert.equal((await patch(author, { [fieldId]: 999 })).status, 403)
+  assert.equal((await patch(author, { [lockedFieldId]: 'x' })).status, 403)
+  assert.equal(await stored(), 100)
+  assert.equal((await call(author, 'PATCH', `/document-instances/${id}`, { title: 'Só o título' })).status, 200)
+  await act(lawyer, id, 'approve')
+  assert.equal((await patch(admin, { [fieldId]: 999 })).status, 409)
+  assert.equal(await stored(), 100)
+})
+
+test('documento nao aceita metadado de outra empresa', async () => {
+  const foreign = (await call(otherAdmin, 'POST', '/metadata/definitions', { name: 'alheio', label: 'Alheio' })).body.id
+  const created = await call(author, 'POST', '/document-instances', { processId, processName: 'Contratos', workflowId, workflowName: 'Contratos', title: 'X', initialMetadataValues: { [foreign]: 'x' } })
+  assert.equal(created.status, 400)
+  const id = await newDocument()
+  assert.equal((await fill(admin, id, foreign, 'x')).status, 400)
+  assert.equal((await fill(author, id, 'nao-e-uuid', 'x')).status, 400)
+})
+
 test('arquivos: envio, download com nome acentuado, limites e exclusao', async () => {
   const id = await newDocument()
   const files = `/document-instances/${id}/files`

@@ -7,6 +7,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { ParentResumeService } from '../workflow-coordination/parent-resume.service'
 import { PrismaService } from '../prisma/prisma.service'
 import { toJsonValue } from '../prisma/json-value'
+import { assertAccountDefinitions, assertWritableFields } from '../metadata/metadata-field-access'
 import { DocumentFilesService } from './document-files.service'
 import { actionableElementIds, currentResponsibleNames } from '../workflow-runtime/assignment-access'
 import { assertRequiredMetadata, requiresCompletedStep } from '../workflow-runtime/required-metadata'
@@ -143,6 +144,8 @@ export class DocumentsService {
     if (!workflow) throw new NotFoundException('Workflow não encontrado.')
     if (workflow.status === SUPERSEDED) throw new ConflictException('Esta versão do workflow foi substituída. Atualize a página.')
 
+    await assertAccountDefinitions(this.prisma, accountId, Object.keys(data.initialMetadataValues ?? {}))
+
     const firstElement = await this.prisma.workflow_elements.findFirst({
       where: {
         workflow_id: workflowId,
@@ -240,6 +243,8 @@ export class DocumentsService {
     const moves = (data.processId && data.processId !== current.process_id)
       || (data.workflowId && data.workflowId !== current.workflow_id)
     if (moves) await this.assertCanMove(current, data, currentUser)
+    const submitted = Object.entries(data.initialMetadataValues ?? {}).map(([metadataDefinitionId, value]) => ({ metadataDefinitionId, value }))
+    if (submitted.length) await assertWritableFields(this.prisma, current, submitted, currentUser)
     const payload: any = {
       title: data.title,
       process_id: data.processId,

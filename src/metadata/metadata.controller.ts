@@ -50,8 +50,8 @@ export class MetadataController {
   }
 
   @Get('values/:documentInstanceId')
-  values(@Param('documentInstanceId') documentInstanceId: string) {
-    return this.service.getValues(documentInstanceId)
+  values(@Param('documentInstanceId') documentInstanceId: string, @CurrentUser() user: any) {
+    return this.service.getValues(documentInstanceId, user)
   }
 
   @Post('values/:documentInstanceId')

@@ -37,14 +37,18 @@ O `test:api` grava dados. Use sempre um banco descartável, já migrado com `pri
    Marque como aplicadas **somente** as que já estão de fato no banco, uma a uma:
    `npx prisma migrate resolve --applied 0_existing_database_baseline`.
 3. Aplique as pendentes com `npm run prisma:deploy`. Não use `prisma db push` em produção.
-4. Publique a imagem:
+4. Gere a imagem. Em um banco novo, crie as tabelas e o primeiro administrador com ela mesma
+   (o `seed:prod` exige `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` no `.env`). Depois, suba a API:
 
 ```bash
 docker build -t newflow-api .
+docker run --rm --env-file .env newflow-api npm run prisma:deploy
+docker run --rm --env-file .env newflow-api npm run seed:prod
 docker run --env-file .env -p 3000:3000 -v newflow-uploads:/data/uploads newflow-api
 ```
 
 Sem Docker: `npm ci && npm run build && NODE_ENV=production npm run start:prod`.
+Em um banco novo, rode `npm run seed:prod` depois do build, antes de iniciar.
 
 O `--env-file` do Docker não remove aspas: escreva os valores sem elas nesse arquivo.
 

@@ -37,7 +37,13 @@ test('campos: somente leitura e campos de outra etapa sao protegidos; valor repe
   assert.deepEqual(check('b', { x: 2, y: 1 }), [])
   assert.deepEqual(check('b', 'novo', true), ['b'])
   assert.deepEqual(check('c', 'novo'), ['c'])
-  assert.deepEqual(check('c', 'novo', true), [])
+  assert.deepEqual(check('c', 'novo', true), ['c'])
+})
+
+test('campos: etapa sem campos configurados libera o autor, mas nao o responsavel', () => {
+  const check = (isAuthor: boolean) => findBlockedFields({ submitted: [{ metadataDefinitionId: 'a', value: 1 }], stepFields: [], storedValues: [], isAuthor })
+  assert.deepEqual(check(true), [])
+  assert.deepEqual(check(false), ['a'])
 })
 
 test('campos obrigatorios: zero e falso sao valores; devolver e reprovar nao exigem preenchimento', () => {

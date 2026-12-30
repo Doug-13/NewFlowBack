@@ -10,7 +10,8 @@ const canonical = (value: unknown): string => {
   return JSON.stringify(value)
 }
 
-/** Campos enviados que mudariam de valor sem permissao. O formulario reenvia todos os campos, entao valor igual nao conta. */
+/** Campos enviados que mudariam de valor sem permissao. Sem campos na etapa, so o autor preenche.
+ * O formulario reenvia todos os campos, entao valor igual nao conta. */
 export function findBlockedFields(input: {
   submitted: { metadataDefinitionId: string; value?: unknown }[]
   stepFields: StepField[]
@@ -23,7 +24,7 @@ export function findBlockedFields(input: {
     .filter((item) => {
       const writable = readOnly.has(item.metadataDefinitionId)
         ? readOnly.get(item.metadataDefinitionId) === false
-        : input.isAuthor
+        : input.isAuthor && !input.stepFields.length
       return !writable && canonical(item.value) !== canonical(stored.get(item.metadataDefinitionId))
     })
     .map((item) => item.metadataDefinitionId)
