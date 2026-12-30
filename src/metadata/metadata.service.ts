@@ -1,5 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { toJsonValue } from '../prisma/json-value'
+import { assertWritableFields, visibleFieldIds } from './metadata-field-access'
 
 @Injectable()
 export class MetadataService {
@@ -68,7 +70,17 @@ export class MetadataService {
     return this.definitionDto(item)
   }
 
-  async updateDefinition(id: string, body: any) {
+  /** Definicoes globais (sem conta) sao compartilhadas entre empresas: nenhuma delas pode altera-las. */
+  private async assertOwnedDefinition(id: string, accountId: string) {
+    const owned = await this.prisma.metadata_definitions.findFirst({
+      where: { id, account_id: accountId },
+      select: { id: true },
+    })
+    if (!owned) throw new NotFoundException('Metadado não encontrado.')
+  }
+
+  async updateDefinition(id: string, body: any, accountId: string) {
+    await this.assertOwnedDefinition(id, accountId)
     const data: any = {
       name: body.name,
       label: body.label,
@@ -98,7 +110,15 @@ export class MetadataService {
     return this.definitionDto(item)
   }
 
-  async deleteDefinition(id: string) {
+  async deleteDefinition(id: string, accountId: string) {
+    await this.assertOwnedDefinition(id, accountId)
+    const [values, activities] = await Promise.all([
+      this.prisma.metadata_values.count({ where: { metadata_definition_id: id } }),
+      this.prisma.workflow_activity_metadata.count({ where: { metadata_definition_id: id } }),
+    ])
+    if (values || activities) {
+      throw new ConflictException('Metadado em uso por documentos ou etapas. Inative-o em vez de excluir.')
+    }
     await this.prisma.metadata_definitions.delete({
       where: { id },
     })
@@ -106,9 +126,18 @@ export class MetadataService {
     return { success: true }
   }
 
-  async getValues(documentInstanceId: string) {
+  async getValues(documentInstanceId: string, user: any) {
+    const document = await this.prisma.document_instances.findFirst({
+      where: { id: documentInstanceId, account_id: user.accountId },
+    })
+    // O guard tambem aceita o id do documento base; os valores pertencem sempre a uma revisao.
+    if (!document) return []
+    const visible = await visibleFieldIds(this.prisma, document, user)
     const values = await this.prisma.metadata_values.findMany({
-      where: { document_instance_id: documentInstanceId },
+      where: {
+        document_instance_id: documentInstanceId,
+        ...(visible ? { metadata_definition_id: { in: [...visible] } } : {}),
+      },
       orderBy: { created_at: 'asc' },
     })
 
@@ -148,7 +177,8 @@ export class MetadataService {
     })
   }
 
-  async saveValues(documentInstanceId: string, values: any[]) {
+  async saveValues(documentInstanceId: string, values: any[], user: any) {
+    if (!Array.isArray(values)) throw new BadRequestException('Lista de valores inválida.')
     const document = await this.prisma.document_instances.findUnique({
       where: { id: documentInstanceId },
     })
@@ -157,8 +187,10 @@ export class MetadataService {
       throw new NotFoundException('Instância do documento não encontrada.')
     }
 
-    for (const item of values) {
-      if (!item?.metadataDefinitionId) continue
+    const submitted = values.filter((item) => item?.metadataDefinitionId)
+    await assertWritableFields(this.prisma, document, submitted, user)
+
+    for (const item of submitted) {
 
       await this.prisma.metadata_values.upsert({
         where: {
@@ -168,7 +200,7 @@ export class MetadataService {
           },
         },
         update: {
-          value: item.value,
+          value: toJsonValue(item.value),
           updated_at: new Date(),
         },
         create: {
@@ -176,12 +208,12 @@ export class MetadataService {
           metadata_definition_id: item.metadataDefinitionId,
           account_id: document.account_id,
           process_id: document.process_id,
-          value: item.value,
+          value: toJsonValue(item.value),
         },
       })
     }
 
-    return this.getValues(documentInstanceId)
+    return this.getValues(documentInstanceId, user)
   }
 
   async getFormFields(documentIdOrInstanceId: string) {

@@ -23,12 +23,14 @@ import { Module } from '@nestjs/common'
 import { AuthModule } from '../auth/auth.module'
 import { DocumentsController } from './documents.controller'
 import { DocumentsService } from './documents.service'
+import { DocumentFilesService } from './document-files.service'
+import { FileStorageService } from '../storage/file-storage.service'
 import { DocumentGovernanceService } from './document-governance.service'
 import { DocumentGovernanceController } from './document-governance.controller'
 
 @Module({
   imports: [AuthModule],
   controllers: [GrdController,LdImportController,DocumentsController, DocumentGovernanceController, WorkflowCoordinationController, WorkflowTokenRuntimeController, WorkflowAutomationController, WorkflowScheduleController, WorkflowEventController],
-  providers: [GrdService,LdImportService,DocumentNumberingService,ResourceAccessService, ResourceAccessGuard,DocumentsService, DocumentGovernanceService, WorkflowCoordinationService, WorkflowTokenRuntimeService, ParentResumeService, WorkflowAutomationService, WorkflowAutomationQueueService, WorkflowScheduleService, WorkflowEventService, WorkflowHttpClient, WorkflowHttpService],
+  providers: [GrdService,LdImportService,DocumentNumberingService,ResourceAccessService, ResourceAccessGuard,DocumentsService, DocumentFilesService, FileStorageService, DocumentGovernanceService, WorkflowCoordinationService, WorkflowTokenRuntimeService, ParentResumeService, WorkflowAutomationService, WorkflowAutomationQueueService, WorkflowScheduleService, WorkflowEventService, WorkflowHttpClient, WorkflowHttpService],
 })
 export class DocumentsModule {}

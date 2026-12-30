@@ -1,8 +1,8 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
-import { enforceWorkflowAssignee } from '../workflow-runtime/assignment-access'
+import { actionableElementIds, enforceWorkflowAssignee } from '../workflow-runtime/assignment-access'
 
-type Action = 'read' | 'write' | 'execute' | 'admin'
+type Action = 'read' | 'write' | 'execute' | 'contribute' | 'admin'
 
 @Injectable()
 export class ResourceAccessService {
@@ -66,6 +66,12 @@ export class ResourceAccessService {
     if (action === 'admin') throw new ForbiddenException('Ação reservada ao administrador.')
     if (action === 'execute') {
       await enforceWorkflowAssignee(this.prisma, user, document)
+    } else if (action === 'contribute') {
+      // Preencher campos e anexar: autor, responsavel nominal ou responsavel configurado na etapa atual.
+      if (document.created_by_id !== user.id && document.current_assigned_user_id !== user.id
+        && !(await actionableElementIds(this.prisma, user, document)).length) {
+        throw new ForbiddenException('Usuário não autorizado a alterar este documento.')
+      }
     } else if (action === 'write') {
       if (document.created_by_id !== user.id && document.current_assigned_user_id !== user.id) throw new ForbiddenException('Usuário não autorizado a alterar este documento.')
     }

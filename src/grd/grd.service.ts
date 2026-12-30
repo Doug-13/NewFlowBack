@@ -33,7 +33,8 @@ export class GrdService {
       where: { account_id: user.accountId, kind: 'process-settings', code, is_active: true,
         environment_id: { in: links.map(x => x.environment_id) } }, select: { content: true },
     })
-    if (resources.length !== 1) throw new BadRequestException('O processo requer uma configuração ativa única.')
+    if (!resources.length) throw new BadRequestException('Este documento não pertence a um processo GRD.')
+    if (resources.length > 1) throw new BadRequestException('O processo requer uma configuração ativa única.')
     const settings = resources[0].content as any
     if (settings?.documentBehavior?.type !== 'grd') throw new BadRequestException('Este documento não pertence a um processo GRD.')
     if (write && ['published', 'completed', 'archived', 'cancelled'].includes(parent.status)) throw new ConflictException('Não é permitido alterar uma GRD encerrada.')

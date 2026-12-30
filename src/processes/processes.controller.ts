@@ -38,3 +38,14 @@ export class ProcessesController {
     return this.service.remove(id, user)
   }
 }
+
+@UseGuards(JwtAuthGuard)
+@Controller('user-process-memberships')
+export class UserProcessMembershipsController {
+  constructor(private readonly service: ProcessesService) {}
+
+  @Get()
+  mine(@CurrentUser() user: any) {
+    return this.service.memberships(user)
+  }
+}

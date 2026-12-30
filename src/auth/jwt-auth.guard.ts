@@ -53,6 +53,7 @@ export class JwtAuthGuard implements CanActivate {
         role: user.role,
         isActive: user.is_active,
         sessionId: payload.jti,
+        sessionStartedAt: payload.startedAt,
       }
 
       return true

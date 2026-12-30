@@ -1,11 +1,12 @@
 import { Module } from '@nestjs/common'
 import { AuthModule } from '../auth/auth.module'
-import { ProcessesController } from './processes.controller'
+import { ResourceAccessService } from '../security/resource-access.service'
+import { ProcessesController, UserProcessMembershipsController } from './processes.controller'
 import { ProcessesService } from './processes.service'
 
 @Module({
   imports: [AuthModule],
-  controllers: [ProcessesController],
-  providers: [ProcessesService],
+  controllers: [ProcessesController, UserProcessMembershipsController],
+  providers: [ResourceAccessService, ProcessesService],
 })
 export class ProcessesModule {}

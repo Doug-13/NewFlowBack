@@ -2,6 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 
 export const SESSION_DURATION_MS = 2 * 60 * 60 * 1000
 
+/** Renovando, o usuario ativo permanece conectado por no maximo este tempo desde o login. */
+export const MAX_SESSION_AGE_MS = 12 * 60 * 60 * 1000
+
+export function canRenew(startedAt: unknown, now = Date.now()): startedAt is number {
+  return typeof startedAt === 'number' && startedAt <= now && now - startedAt < MAX_SESSION_AGE_MS
+}
+
 export function newSessionId(): string {
   return randomUUID()
 }

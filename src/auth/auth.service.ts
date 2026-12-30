@@ -3,7 +3,10 @@ import { JwtService } from '@nestjs/jwt'
 import { PrismaService } from '../prisma/prisma.service'
 import * as bcrypt from 'bcryptjs'
 import { AuthSessionsService } from './auth-sessions.service'
-import { newSessionId } from './session-security'
+import { canRenew, newSessionId } from './session-security'
+
+// Hash de um valor aleatorio descartado; nenhuma senha corresponde a ele.
+const UNKNOWN_USER_HASH = bcrypt.hashSync(newSessionId(), 12)
 
 @Injectable()
 export class AuthService {
@@ -18,29 +21,40 @@ export class AuthService {
       where: { email: String(email).trim().toLowerCase() },
     })
 
-    if (!user?.is_active) {
+    // Compara sempre, para o tempo de resposta nao revelar se o e-mail existe.
+    const valid = await bcrypt.compare(password, user?.password_hash ?? UNKNOWN_USER_HASH)
+    if (!user?.is_active || !valid) {
       throw new UnauthorizedException('E-mail ou senha inválidos.')
     }
 
-    const valid = await bcrypt.compare(password, user.password_hash)
+    return this.openSession(user, Date.now())
+  }
 
-    if (!valid) {
-      throw new UnauthorizedException('E-mail ou senha inválidos.')
+  /** Troca o token ainda valido por outro. A sessao anterior e encerrada. */
+  async refresh(userId: string, accountId: string, sessionId: string, startedAt: unknown) {
+    if (!canRenew(startedAt)) throw new UnauthorizedException('Sessão expirada. Entre novamente.')
+    const user = await this.prisma.users.findUniqueOrThrow({ where: { id: userId } })
+    if (!(await this.sessions.revoke(userId, accountId, sessionId))) {
+      throw new UnauthorizedException('Sessão já renovada ou encerrada.')
     }
+    return this.openSession(user, startedAt)
+  }
 
+  private async openSession(user: any, startedAt: number) {
     const sessionId = newSessionId()
     const accessToken = await this.jwtService.signAsync({
       sub: user.id,
       accountId: user.account_id,
       role: user.role,
       jti: sessionId,
+      startedAt,
     })
     await this.sessions.createSession(user.id, user.account_id, sessionId, accessToken)
 
     return {
       accessToken,
       tokenType: 'Bearer',
-      user: this.publicUser(user),
+      user: await this.publicUser(user),
       enabledModules: [
         'documents',
         'processes',
@@ -59,7 +73,7 @@ export class AuthService {
     return {
       accessToken: '',
       tokenType: 'Bearer',
-      user: this.publicUser(user),
+      user: await this.publicUser(user),
       enabledModules: [
         'documents',
         'processes',
@@ -86,10 +100,12 @@ export class AuthService {
     return { revoked: await this.sessions.revoke(userId, accountId, sessionId) }
   }
 
-  private publicUser(user: any) {
+  private async publicUser(user: any) {
+    const account = await this.prisma.accounts.findUnique({ where: { id: user.account_id }, select: { name: true } })
     return {
       id: user.id,
       accountId: user.account_id,
+      accountName: account?.name ?? null,
       name: user.name,
       email: user.email,
       role: user.role,

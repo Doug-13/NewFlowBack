@@ -1,9 +1,10 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { ResourceAccessService } from '../security/resource-access.service'
 
 @Injectable()
 export class ProcessesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly access: ResourceAccessService) {}
 
   private toDto(item: any) {
     return {
@@ -84,6 +85,23 @@ export class ProcessesService {
 
   async available(user: any) {
     return (await this.availableRecords(user)).map((item) => this.toDto(item))
+  }
+
+  /** Acesso efetivo do proprio usuario (vinculo direto, usuario ou grupo liberado), para a interface nao recalcular regras. */
+  async memberships(user: any) {
+    const [readable, creatable] = await Promise.all([
+      this.access.availableProcessIds(user, 'read'),
+      this.access.availableProcessIds(user, 'create'),
+    ])
+    const canRead = new Set(readable)
+    const canCreate = new Set(creatable)
+    return [...new Set([...readable, ...creatable])].map((processId) => ({
+      userId: user.id,
+      processId,
+      isActive: true,
+      canRead: canRead.has(processId),
+      canCreate: canCreate.has(processId),
+    }))
   }
 
   async list(user: any) {

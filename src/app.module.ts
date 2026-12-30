@@ -10,6 +10,8 @@ import { DashboardModule } from './dashboard/dashboard.module'
 import { MetadataModule } from './metadata/metadata.module'
 import { EnvironmentSettingsModule } from './environment-settings/environment-settings.module'
 import { WorkflowsModule } from './workflows/workflows.module'
+import { HealthController } from './common/health.controller'
+import { TasksModule } from './tasks/tasks.module'
 import { ConfigurationModule } from './configuration/configuration.module'
 
 @Module({
@@ -23,11 +25,13 @@ import { ConfigurationModule } from './configuration/configuration.module'
     OrganizationModule,
     ProcessesModule,
     DocumentsModule,
+    TasksModule,
     DashboardModule,
     MetadataModule,
     EnvironmentSettingsModule,
     WorkflowsModule,
     ConfigurationModule,
   ],
+  controllers: [HealthController],
 })
 export class AppModule {}

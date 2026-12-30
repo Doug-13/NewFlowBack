@@ -1,6 +1,6 @@
 import 'dotenv/config'
 import { PrismaPg } from '@prisma/adapter-pg'
-import { PrismaClient } from '../src/generated/prisma/client'
+import { PrismaClient } from './generated/prisma/client'
 import * as bcrypt from 'bcryptjs'
 import { randomUUID } from 'crypto'
 
@@ -33,11 +33,14 @@ async function main() {
   const email = (process.env.SEED_ADMIN_EMAIL || 'admin@newflow.local')
     .trim()
     .toLowerCase()
-  const password = process.env.SEED_ADMIN_PASSWORD || 'Admin@123'
+  const password = process.env.SEED_ADMIN_PASSWORD ?? ''
 
   const existing = await prisma.users.findUnique({ where: { email } })
 
   if (!existing) {
+    if (password.length < 12) {
+      throw new Error('Defina SEED_ADMIN_PASSWORD com 12 ou mais caracteres para criar o administrador.')
+    }
     const passwordHash = await bcrypt.hash(password, 12)
 
     await prisma.users.create({
@@ -52,7 +55,6 @@ async function main() {
     })
 
     console.log(`Admin criado: ${email}`)
-    console.log(`Senha inicial: ${password}`)
   } else {
     console.log(`Admin já existe: ${email}`)
   }
